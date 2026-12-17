@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef, Fragment } from "react";
+import { flushSync } from "react-dom";
+import * as Dialog from "@radix-ui/react-dialog";
 import { Link } from "@tanstack/react-router";
 import {
   Eye,
@@ -22,7 +24,20 @@ import { Button } from "@/components/ui/button";
 import { useFocus } from "./store";
 import { Shell, SubjectIcon } from "./shell";
 import { Progress } from "./dashboard";
-import { layouts, quizAfter, evaluateAnswer, type Document, type Note, type Layout } from "./model";
+import {
+  layouts,
+  quizAfter,
+  evaluateAnswer,
+  shouldShowFocusReminder,
+  type Document,
+  type Note,
+  type Layout,
+} from "./model";
+type DeckDirection = "next" | "prev";
+type OutgoingCard = { note: Note; index: number; direction: DeckDirection };
+type ViewTransitionDocument = globalThis.Document & {
+  startViewTransition?: (callback: () => void) => void;
+};
 export function Diagram({ index }: { index: number }) {
   if (index === 0 || index === 5)
     return (
@@ -163,8 +178,14 @@ export function Canvas({
   const [insights, setInsights] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [resetMessage, setResetMessage] = useState(false);
+  const [scrollFocus, setScrollFocus] = useState<string | null>(null);
+  const [deckDirection, setDeckDirection] = useState<DeckDirection>("next");
+  const [outgoing, setOutgoing] = useState<OutgoingCard | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const deckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touch = useRef<number | null>(null);
+  const lastWheel = useRef(0);
+  const cardElements = useRef(new Map<string, HTMLElement>());
   const sessionSaved = useRef(false);
   const activeId = doc?.id;
   const covered = doc ? doc.notes.filter((n) => (doc.views[n.id] || 0) > 0).length : 0;
@@ -182,9 +203,72 @@ export function Canvas({
       ),
     }));
   }, [activeId]);
+  useEffect(() => {
+    if (!activeId || !tracking || recovery) return;
+    let lastActivity = Date.now();
+    const markActivity = () => {
+      lastActivity = Date.now();
+    };
+    const events: (keyof WindowEventMap)[] = [
+      "pointermove",
+      "pointerdown",
+      "keydown",
+      "touchstart",
+      "scroll",
+    ];
+    events.forEach((event) => window.addEventListener(event, markActivity, { passive: true }));
+    document.addEventListener("visibilitychange", markActivity);
+    const inactivityCheck = window.setInterval(() => {
+      if (
+        document.visibilityState === "visible" &&
+        shouldShowFocusReminder(lastActivity, Date.now())
+      ) {
+        if (timer.current) clearTimeout(timer.current);
+        setDwell(null);
+        setFocus(null);
+        setRecovery(true);
+      }
+    }, 250);
+    return () => {
+      window.clearInterval(inactivityCheck);
+      events.forEach((event) => window.removeEventListener(event, markActivity));
+      document.removeEventListener("visibilitychange", markActivity);
+    };
+  }, [activeId, tracking, recovery]);
+  useEffect(() => {
+    if (swipe || !tracking || recovery) return;
+    let frame: number | null = null;
+    const updateScrollFocus = () => {
+      frame = null;
+      const viewportCenter = window.innerHeight / 2;
+      let nearest: string | null = null;
+      let nearestDistance = Number.POSITIVE_INFINITY;
+      cardElements.current.forEach((element, id) => {
+        const rect = element.getBoundingClientRect();
+        if (rect.bottom < 100 || rect.top > window.innerHeight - 60) return;
+        const distance = Math.abs(rect.top + rect.height / 2 - viewportCenter);
+        if (distance < nearestDistance) {
+          nearest = id;
+          nearestDistance = distance;
+        }
+      });
+      setScrollFocus(nearest);
+    };
+    const scheduleUpdate = () => {
+      if (frame === null) frame = window.requestAnimationFrame(updateScrollFocus);
+    };
+    window.addEventListener("scroll", scheduleUpdate, { passive: true });
+    window.addEventListener("resize", scheduleUpdate);
+    return () => {
+      window.removeEventListener("scroll", scheduleUpdate);
+      window.removeEventListener("resize", scheduleUpdate);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+    };
+  }, [swipe, tracking, recovery, activeId, doc?.layout, mode]);
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current);
+      if (deckTimer.current) clearTimeout(deckTimer.current);
     },
     [],
   );
@@ -214,10 +298,17 @@ export function Canvas({
   function changeCard(delta: number) {
     if (!doc) return;
     const next = Math.max(0, Math.min(doc.notes.length - 1, current + delta));
-    if (next !== current) {
-      setCurrent(next);
-      viewed(next);
+    if (next === current) return;
+    const note = doc.notes[current];
+    const direction: DeckDirection = delta > 0 ? "next" : "prev";
+    setDeckDirection(direction);
+    if (note && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setOutgoing({ note, index: current, direction });
+      if (deckTimer.current) clearTimeout(deckTimer.current);
+      deckTimer.current = setTimeout(() => setOutgoing(null), 450);
     }
+    setCurrent(next);
+    viewed(next);
   }
   useEffect(() => {
     if (!swipe) return;
@@ -241,8 +332,19 @@ export function Canvas({
     sessionSaved.current = true;
   }
   function setLayout(layout: Layout) {
-    if (doc) saveDocument({ ...doc, layout });
     leave();
+    setScrollFocus(null);
+    if (!doc || doc.layout === layout) return;
+    const applyLayout = () => {
+      flushSync(() => saveDocument({ ...doc, layout }));
+    };
+    const viewDocument = document as ViewTransitionDocument;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!reducedMotion && viewDocument.startViewTransition) {
+      viewDocument.startViewTransition(applyLayout);
+    } else {
+      applyLayout();
+    }
   }
   if (!doc)
     return (
@@ -267,14 +369,92 @@ export function Canvas({
   const next = Math.min(last + 1, doc.notes.length - 1);
   const nextNote = doc.notes[next] ?? activeNote;
   function renderNote(note: Note, index: number, isSwipe = false) {
-    const isQA = doc?.layout === "Question & answer" || (isSwipe && mode === "revision");
+    const isQA = doc?.layout === "Question & answer" || mode === "revision";
     const visible = !isQA || revealed[note.id];
+    const footer = (
+      <div className="note-card-footer">
+        <span>
+          {mode === "revision"
+            ? doc?.views[note.id]
+              ? `Viewed ${doc.views[note.id]} ${doc.views[note.id] === 1 ? "time" : "times"}`
+              : "Not viewed yet"
+            : "One idea at a time"}
+        </span>
+        {(doc?.views[note.id] || 0) > 0 && (
+          <svg className="completion-check" viewBox="0 0 16 16" aria-label="Card viewed">
+            <path d="m3 8 3 3 7-7" />
+          </svg>
+        )}
+      </div>
+    );
+    const renderFace = (answer: boolean) => (
+      <div
+        key={answer ? "answer" : "question"}
+        className={`note-card-face ${answer ? "note-card-back" : "note-card-front"}`}
+        aria-hidden={visible !== answer}
+      >
+        <div className="note-topic">
+          <span className="topic-dot" />
+          {note.topic}
+        </div>
+        <span className="note-number">{String(index + 1).padStart(2, "0")}</span>
+        {!answer && dwell === note.id && (
+          <svg className="dwell-ring" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="10" />
+          </svg>
+        )}
+        <h3>{answer ? note.title : note.question}</h3>
+        {answer ? (
+          <>
+            <p>{note.text}</p>
+            {doc?.subject === "Biology" && <Diagram index={index} />}
+            {visible && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="mt-3 flip-back"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRevealed((r) => ({ ...r, [note.id]: false }));
+                }}
+              >
+                <RotateCcw />
+                Show question
+              </Button>
+            )}
+          </>
+        ) : !visible ? (
+          <Button
+            variant="outline"
+            size="sm"
+            className="mt-2"
+            onClick={(e) => {
+              e.stopPropagation();
+              setRevealed((r) => ({ ...r, [note.id]: true }));
+            }}
+          >
+            <Eye />
+            Reveal explanation
+          </Button>
+        ) : null}
+        {footer}
+      </div>
+    );
     return (
       <article
         key={note.id}
+        ref={
+          isSwipe
+            ? undefined
+            : (element) => {
+                if (element) cardElements.current.set(note.id, element);
+                else cardElements.current.delete(note.id);
+              }
+        }
+        style={{ viewTransitionName: isSwipe ? "none" : `note-${note.id}` }}
         tabIndex={isSwipe ? undefined : 0}
         aria-label={note.title}
-        className={`note-card ${note.color} ${focus === note.id ? "focused" : ""} ${mode === "revision" && (doc?.views[note.id] || 0) > 2 ? "repeated" : ""} ${recovery && index === last ? "recovery-highlight" : ""}`}
+        className={`note-card ${note.color} ${isQA ? "flippable" : ""} ${visible && isQA ? "is-revealed" : ""} ${isSwipe ? "deck-active" : ""} ${scrollFocus === note.id && !isSwipe ? "scroll-focused" : ""} ${focus === note.id ? "focused" : ""} ${mode === "revision" && (doc?.views[note.id] || 0) > 2 ? "repeated" : ""} ${recovery && index === last ? "recovery-highlight" : ""}`}
         onMouseEnter={isSwipe ? undefined : () => enter(index)}
         onMouseLeave={isSwipe ? undefined : leave}
         onFocus={isSwipe ? undefined : () => enter(index)}
@@ -291,46 +471,26 @@ export function Canvas({
               }
         }
       >
-        <div className="note-topic">
-          <span className="topic-dot" />
-          {note.topic}
-        </div>
-        <span className="note-number">{String(index + 1).padStart(2, "0")}</span>
-        {dwell === note.id && (
-          <svg className="dwell-ring" viewBox="0 0 24 24">
-            <circle cx="12" cy="12" r="10" />
-          </svg>
-        )}
-        <h3>{isQA ? note.question : note.title}</h3>
-        {visible ? (
+        {isQA ? (
+          <div className="note-card-flip">{[renderFace(false), renderFace(true)]}</div>
+        ) : (
           <>
+            <div className="note-topic">
+              <span className="topic-dot" />
+              {note.topic}
+            </div>
+            <span className="note-number">{String(index + 1).padStart(2, "0")}</span>
+            {dwell === note.id && (
+              <svg className="dwell-ring" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="10" />
+              </svg>
+            )}
+            <h3>{note.title}</h3>
             <p>{note.text}</p>
             {doc?.subject === "Biology" && <Diagram index={index} />}
+            {footer}
           </>
-        ) : (
-          <Button
-            variant="outline"
-            size="sm"
-            className="mt-2"
-            onClick={(e) => {
-              e.stopPropagation();
-              setRevealed((r) => ({ ...r, [note.id]: true }));
-            }}
-          >
-            <Eye />
-            Reveal explanation
-          </Button>
         )}
-        <div className="note-card-footer">
-          <span>
-            {mode === "revision"
-              ? doc?.views[note.id]
-                ? `Viewed ${doc.views[note.id]} ${doc.views[note.id] === 1 ? "time" : "times"}`
-                : "Not viewed yet"
-              : "One idea at a time"}
-          </span>
-          {(doc?.views[note.id] || 0) > 0 && <Check size={12} />}
-        </div>
       </article>
     );
   }
@@ -444,44 +604,6 @@ export function Canvas({
         </div>
       </div>
       <main className="canvas-content">
-        {recovery && (
-          <div className="recovery-banner">
-            <Sparkles size={20} />
-            <p>
-              You were reading <strong>{doc.notes[last]?.title}</strong>.{" "}
-              {next === last ? (
-                "You’ve reached the last card. Take a moment to reflect."
-              ) : (
-                <>
-                  Next up: <strong>{doc.notes[next]?.title}</strong>.
-                </>
-              )}
-            </p>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setRecovery(false);
-                setCurrent(next);
-                setFocus(nextNote.id);
-                viewed(next);
-                document
-                  .getElementsByClassName("note-card")
-                  [next]?.scrollIntoView({ block: "center", behavior: "smooth" });
-              }}
-            >
-              Continue <ArrowRight />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Dismiss attention reminder"
-              onClick={() => setRecovery(false)}
-            >
-              <X />
-            </Button>
-          </div>
-        )}
         {resetMessage && (
           <p className="notice" role="status">
             Your layout is reset. Your progress is still saved.
@@ -500,6 +622,11 @@ export function Canvas({
         {swipe ? (
           <section
             className="swipe-stage"
+            onWheel={(e) => {
+              if (Math.abs(e.deltaY) < 24 || Date.now() - lastWheel.current < 450) return;
+              lastWheel.current = Date.now();
+              changeCard(e.deltaY > 0 ? 1 : -1);
+            }}
             onTouchStart={(e) => {
               touch.current = e.touches[0]?.clientX ?? null;
             }}
@@ -511,12 +638,46 @@ export function Canvas({
             }}
           >
             <div className="swipe-counter">
-              <span>One idea. A little more space.</span>
-              <span>
+              <span>Scroll, swipe, or use arrow keys.</span>
+              <span aria-live="polite">
                 {current + 1} / {doc.notes.length}
               </span>
             </div>
-            {renderNote(activeNote, current, true)}
+            <div className="flashcard-deck" data-direction={deckDirection}>
+              {[2, 1].map((offset) => {
+                const preview = doc.notes[current + offset];
+                if (!preview) return null;
+                return (
+                  <article
+                    key={preview.id}
+                    className={`note-card ${preview.color} deck-preview deck-preview-${offset}`}
+                    aria-hidden="true"
+                  >
+                    <div className="note-topic">
+                      <span className="topic-dot" />
+                      {preview.topic}
+                    </div>
+                    <h3>{mode === "revision" ? preview.question : preview.title}</h3>
+                  </article>
+                );
+              })}
+              {renderNote(activeNote, current, true)}
+              {outgoing && (
+                <article
+                  className={`note-card ${outgoing.note.color} deck-exit deck-exit-${outgoing.direction}`}
+                  aria-hidden="true"
+                >
+                  <div className="note-topic">
+                    <span className="topic-dot" />
+                    {outgoing.note.topic}
+                  </div>
+                  <h3>
+                    {mode === "revision" ? outgoing.note.question : outgoing.note.title}
+                  </h3>
+                  {(mode === "notes" || revealed[outgoing.note.id]) && <p>{outgoing.note.text}</p>}
+                </article>
+              )}
+            </div>
             {mode === "revision" && (
               <div className="confidence-controls">
                 <Button
@@ -597,7 +758,7 @@ export function Canvas({
               </span>
             </div>
             <div
-              className={`${doc.layout === "Step by step" ? "steps-layout" : doc.layout === "Mind map" ? "mindmap-layout" : "note-grid"} ${focus ? "has-focus" : ""}`}
+              className={`study-layout ${doc.layout === "Step by step" ? "steps-layout" : doc.layout === "Mind map" ? "mindmap-layout" : "note-grid"} ${focus ? "has-focus" : ""} ${scrollFocus && !focus ? "has-scroll-focus" : ""}`}
             >
               {doc.layout === "Mind map" && (
                 <div className="mindmap-center">
@@ -692,9 +853,71 @@ export function Canvas({
               ? "Revision mode · A little recall goes a long way."
               : "Note-taking mode · Follow along at your own pace."}
           </span>
-          <span>Mouse-based simulation · No webcam</span>
+          <span>Mouse and 12-second inactivity simulation · No webcam</span>
         </footer>
       </main>
+      <Dialog.Root open={recovery} onOpenChange={setRecovery}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="focus-recovery-overlay" />
+          <Dialog.Content className="focus-recovery-dialog">
+            <Dialog.Close asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="focus-recovery-close"
+                aria-label="Dismiss attention reminder"
+              >
+                <X />
+              </Button>
+            </Dialog.Close>
+            <span className="eyebrow">
+              <Sparkles size={13} /> A GENTLE FOCUS REMINDER
+            </span>
+            <Dialog.Title>A little pause?</Dialog.Title>
+            <Dialog.Description>
+              Your learning space is paused, and your place is saved. Come back when you’re ready.
+            </Dialog.Description>
+            <p className="focus-recovery-place">
+              You were reading <strong>{doc.notes[last]?.title}</strong>.{" "}
+              {next === last ? (
+                "You’ve reached the last card. Take a moment to reflect."
+              ) : (
+                <>
+                  Next up: <strong>{nextNote.title}</strong>.
+                </>
+              )}
+            </p>
+            <div className="focus-recovery-actions">
+              <Dialog.Close asChild>
+                <Button variant="ghost">Dismiss</Button>
+              </Dialog.Close>
+              <Button
+                autoFocus
+                onClick={() => {
+                  setRecovery(false);
+                  setCurrent(next);
+                  setFocus(swipe ? null : nextNote.id);
+                  viewed(next);
+                  if (!swipe) {
+                    const reducedMotion = window.matchMedia(
+                      "(prefers-reduced-motion: reduce)",
+                    ).matches;
+                    cardElements.current.get(nextNote.id)?.scrollIntoView({
+                      block: "center",
+                      behavior: reducedMotion ? "auto" : "smooth",
+                    });
+                  }
+                }}
+              >
+                Continue learning <ArrowRight />
+              </Button>
+            </div>
+            <p className="privacy-line">
+              <ShieldCheck size={13} /> Uses device activity, not a camera.
+            </p>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </Shell>
   );
 }

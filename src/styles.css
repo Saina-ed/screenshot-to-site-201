@@ -592,23 +592,14 @@
   border-radius: 4px;
   overflow: hidden;
 }
-.progress-track progress {
+.progress-value {
+  display: block;
   width: 100%;
   height: 100%;
-  display: block;
-  border: 0;
-  appearance: none;
-  background: var(--muted);
-}
-.progress-track progress::-webkit-progress-bar {
-  background: var(--muted);
-}
-.progress-track progress::-webkit-progress-value {
+  border-radius: inherit;
   background: var(--primary);
-  border-radius: 4px;
-}
-.progress-track progress::-moz-progress-bar {
-  background: var(--primary);
+  transform-origin: left center;
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .doc-footer {
   border-top: 1px solid var(--border);
@@ -1081,25 +1072,38 @@
   padding: 22px;
   min-height: 215px;
   transition:
-    transform 0.3s,
-    opacity 0.3s,
-    box-shadow 0.3s;
+    transform 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.3s ease,
+    box-shadow 0.3s ease,
+    filter 0.3s ease;
   color: var(--foreground);
   border: 1px solid color-mix(in oklch, currentColor 6%, transparent);
   outline: none;
   cursor: pointer;
 }
 .note-card.focused {
-  transform: scale(1.08);
+  transform: translateY(-4px) scale(1.035);
   z-index: 10;
   box-shadow: var(--focus-shadow);
 }
-.note-grid.has-focus .note-card:not(.focused) {
-  transform: scale(0.97);
-  opacity: 0.62;
+.study-layout.has-focus .note-card:not(.focused) {
+  transform: scale(0.975);
+  opacity: 0.48;
+  filter: blur(0.6px) saturate(0.7);
 }
 .note-card.repeated:not(.focused) {
   transform: scale(0.97);
+}
+.note-card.scroll-focused:not(.focused) {
+  transform: translateY(-4px) scale(1.025);
+  z-index: 5;
+  opacity: 1;
+  filter: none;
+  box-shadow: var(--focus-shadow);
+}
+.study-layout.has-scroll-focus .note-card:not(.scroll-focused) {
+  opacity: 0.7;
+  filter: saturate(0.75);
 }
 .note-topic {
   font-size: 9px;
@@ -1120,9 +1124,40 @@
   margin-bottom: 11px;
   line-height: 1.5;
 }
-.note-card > p {
+.note-card > p,
+.note-card-face > p {
   font-size: 12px;
   line-height: 1.85;
+}
+.note-card.flippable {
+  perspective: 1200px;
+}
+.note-card-flip {
+  display: grid;
+  min-height: 169px;
+  transform-style: preserve-3d;
+  transition: transform 0.65s cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+.note-card.is-revealed .note-card-flip {
+  transform: rotateY(180deg);
+}
+.note-card-face {
+  grid-area: 1 / 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  backface-visibility: hidden;
+}
+.note-card-back {
+  transform: rotateY(180deg);
+}
+.note-card-face .note-card-footer {
+  margin-top: auto;
+  padding-top: 20px;
+}
+.flip-back {
+  align-self: flex-start;
+  padding-left: 0;
 }
 .note-number {
   position: absolute;
@@ -1138,6 +1173,25 @@
   margin-top: 20px;
   font-size: 9px;
   color: var(--muted-foreground);
+}
+.completion-check {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.completion-check path {
+  stroke-dasharray: 16;
+  stroke-dashoffset: 16;
+  animation: draw-check 0.45s 0.12s ease-out forwards;
+}
+@keyframes draw-check {
+  to {
+    stroke-dashoffset: 0;
+  }
 }
 .dwell-ring {
   position: absolute;
@@ -1170,23 +1224,77 @@
   fill: currentColor;
   font-size: 9px;
 }
-.recovery-banner {
+.focus-recovery-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: color-mix(in oklch, var(--frame) 42%, transparent);
+  backdrop-filter: blur(9px);
+  animation: recovery-fade-in 0.35s ease-out both;
+}
+.focus-recovery-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 81;
+  width: min(450px, calc(100vw - 32px));
+  padding: 32px;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--focus-shadow);
+  animation: recovery-enter 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.focus-recovery-dialog[data-state="closed"] {
+  animation: recovery-exit 0.2s ease-in both;
+}
+.focus-recovery-overlay[data-state="closed"] {
+  animation: recovery-fade-out 0.2s ease-in both;
+}
+.focus-recovery-dialog h2 {
+  margin: 16px 0 10px;
+  font-size: 32px;
+  font-weight: 500;
+}
+.focus-recovery-dialog > p[radix-dialog-description] {
+  color: var(--muted-foreground);
+}
+.focus-recovery-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+}
+.focus-recovery-place {
+  margin: 22px 0;
+  padding: 15px;
+  border-radius: 8px;
   background: var(--yellow);
-  border: 1px solid color-mix(in oklch, var(--yellow-ink) 15%, transparent);
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  border-radius: 7px;
-  padding: 13px 18px;
-  margin-bottom: 22px;
-}
-.recovery-banner p {
-  flex: 1;
+  color: var(--foreground);
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.7;
 }
-.recovery-banner > svg {
-  color: var(--yellow-ink);
+.focus-recovery-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  margin-bottom: 20px;
+}
+@keyframes recovery-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes recovery-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes recovery-enter {
+  from { opacity: 0; transform: translate(-50%, -46%) scale(0.96); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+@keyframes recovery-exit {
+  from { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  to { opacity: 0; transform: translate(-50%, -48%) scale(0.98); }
 }
 .recovery-highlight {
   outline: 2px solid var(--yellow-ink);
@@ -1386,10 +1494,66 @@
   font-size: 25px;
   margin-top: 25px;
 }
-.swipe-stage .note-card > p {
+.swipe-stage .note-card > p,
+.swipe-stage .note-card-face > p {
   font-size: 16px;
   line-height: 1.9;
   margin-top: 20px;
+}
+.swipe-stage .note-card-flip {
+  min-height: 280px;
+}
+.flashcard-deck {
+  position: relative;
+  min-height: 392px;
+  perspective: 1400px;
+  isolation: isolate;
+}
+.flashcard-deck .deck-active {
+  position: relative;
+  z-index: 3;
+  animation: deck-next-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.flashcard-deck[data-direction="prev"] .deck-active {
+  animation-name: deck-prev-in;
+}
+.deck-preview,
+.deck-exit {
+  position: absolute;
+  inset: 0 0 22px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.deck-preview-1 {
+  z-index: 2;
+  opacity: 0.62;
+  transform: translateY(12px) scale(0.965);
+}
+.deck-preview-2 {
+  z-index: 1;
+  opacity: 0.32;
+  transform: translateY(24px) scale(0.93);
+}
+.deck-exit {
+  z-index: 4;
+  animation: deck-next-out 0.42s cubic-bezier(0.4, 0, 1, 1) both;
+}
+.deck-exit-prev {
+  animation-name: deck-prev-out;
+}
+@keyframes deck-next-in {
+  from { opacity: 0.55; transform: translateY(20px) scale(0.955); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes deck-prev-in {
+  from { opacity: 0; transform: translateX(-45px) rotateY(-5deg); }
+  to { opacity: 1; transform: translateX(0) rotateY(0); }
+}
+@keyframes deck-next-out {
+  to { opacity: 0; transform: translateX(-70px) translateY(-8px) rotateY(-8deg) scale(0.96); }
+}
+@keyframes deck-prev-out {
+  to { opacity: 0; transform: translateY(28px) scale(0.93); }
 }
 .swipe-stage .note-illustration {
   height: 70px;
@@ -1507,6 +1671,14 @@
   to {
     transform: rotate(360deg);
   }
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.35s;
+}
+::view-transition-group(*) {
+  animation-duration: 0.55s;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 @media (min-width: 1500px) {
   .page-content {

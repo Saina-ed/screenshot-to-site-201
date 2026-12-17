@@ -41,7 +41,10 @@ export function Settings() {
         <section className="settings-section settings-row">
           <div>
             <h3>Simulated focus tracking</h3>
-            <p>Mouse dwell brings a note into focus. No webcam is used.</p>
+            <p>
+              Mouse dwell brings a note into focus. After 12 seconds of inactivity, a gentle
+              reminder appears. No webcam is used.
+            </p>
           </div>
           <Button
             variant={tracking ? "default" : "outline"}

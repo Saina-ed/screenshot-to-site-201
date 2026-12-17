@@ -18,9 +18,17 @@ import { useFocus } from "./store";
 import { Shell, PageHeader, SubjectIcon } from "./shell";
 import type { Document } from "./model";
 export function Progress({ value }: { value: number }) {
+  const progress = Math.max(0, Math.min(100, value));
   return (
-    <div className="progress-track">
-      <progress value={value} max={100} aria-label="Learning progress" />
+    <div
+      className="progress-track"
+      role="progressbar"
+      aria-label="Learning progress"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={progress}
+    >
+      <span className="progress-value" style={{ transform: `scaleX(${progress / 100})` }} />
     </div>
   );
 }

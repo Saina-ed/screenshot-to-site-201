@@ -1,4 +1,5 @@
 # Focus Frame
+- [ ] Add animated study interactions and a 12-second focus reminder
 - [ ] Apply Ordivalabs-inspired theme and verify desktop/mobile study flows
 - [x] Demo account flow and shared navigation
 - [x] Dashboard and saved document library

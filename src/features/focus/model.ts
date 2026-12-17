@@ -19,6 +19,10 @@ export type Document = {
   confidence: Record<string, string>;
 };
 export const layouts: Layout[] = ["Key ideas", "Step by step", "Question & answer", "Mind map"];
+export const INACTIVITY_LIMIT_MS = 12_000;
+export function shouldShowFocusReminder(lastActivity: number, now: number) {
+  return now - lastActivity >= INACTIVITY_LIMIT_MS;
+}
 export const biologyNotes: Note[] = [
   [
     "What is photosynthesis?",
